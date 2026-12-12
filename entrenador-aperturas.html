@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrenador de aperturas</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.base.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.brown.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/chessground@9.2.1/assets/chessground.cburnett.css">
+<style>
+:root{--bg:#161512;--panel:#262421;--line:#3a3733;--ink:#d8d5d0;--dim:#8f8a83;--acc:#629924;--warn:#d59120}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:860px){main{grid-template-columns:minmax(0,600px) minmax(0,1fr);align-items:start}}
+h1{font-size:20px;margin:0 0 4px;font-weight:600}
+.board{width:100%;aspect-ratio:1}
+.board .cg-wrap{width:100%;height:100%}
+.panel{background:var(--panel);border-radius:6px;padding:14px;display:grid;gap:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+label{font-size:14px;color:var(--dim);display:grid;gap:4px}
+select,input,button{font:inherit;font-size:16px;color:var(--ink);background:#1d1b19;border:1px solid var(--line);border-radius:4px;padding:8px 10px;min-height:44px}
+button{cursor:pointer;background:#33312d}
+button:hover{background:#3d3a35}
+button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+#status{font-size:15px;min-height:24px}
+#status.warn{color:var(--warn)}
+.moves{background:#1d1b19;border-radius:4px;max-height:420px;overflow-y:auto}
+table{width:100%;border-collapse:collapse;font-size:15px}
+td{padding:5px 8px;border-bottom:1px solid #2a2825;white-space:nowrap}
+td.n{color:var(--dim);width:2.5em;text-align:right}
+.san{font-weight:600}
+.pct{color:var(--dim);font-size:13px;margin-left:6px}
+.pct.low{color:var(--warn)}
+details{font-size:14px;color:var(--dim)}
+details input{width:100%;margin-top:6px}
+a{color:#7fb3e0}
+</style>
+</head>
+<body>
+<main>
+  <div class="board"><div id="cg"></div></div>
+  <div class="panel">
+    <div>
+      <h1>Entrenador de aperturas</h1>
+      <div style="color:var(--dim);font-size:14px">El rival juega las jugadas reales de Lichess, con su probabilidad.</div>
+    </div>
+    <div class="row">
+      <button id="bW" class="on">Blancas</button>
+      <button id="bB">Negras</button>
+    </div>
+    <div class="row">
+      <label>Ritmo
+        <select id="speed">
+          <option value="bullet">Bala</option>
+          <option value="blitz">Blitz</option>
+          <option value="rapid" selected>Rápidas</option>
+          <option value="classical">Clásicas</option>
+        </select>
+      </label>
+      <label>Nivel del rival
+        <select id="rating">
+          <option value="1000">1000–1199</option>
+          <option value="1200">1200–1399</option>
+          <option value="1400">1400–1599</option>
+          <option value="1600">1600–1799</option>
+          <option value="1800">1800–1999</option>
+          <option value="2000" selected>2000–2199</option>
+          <option value="2200">2200–2499</option>
+          <option value="2500">2500+</option>
+        </select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="new">Nueva partida</button>
+      <button id="undo">Deshacer</button>
+    </div>
+    <div id="status">Cargando…</div>
+    <div class="moves"><table><tbody id="list"></tbody></table></div>
+    <details id="tokBox">
+      <summary>Token de Lichess</summary>
+      <div style="margin-top:6px">El explorador de Lichess exige un token. Créalo en <a href="https://lichess.org/account/oauth/token" target="_blank" rel="noopener">lichess.org/account/oauth/token</a> sin marcar ningún permiso y pégalo aquí. Se guarda solo en este navegador.</div>
+      <input id="tok" type="password" placeholder="lip_…" autocomplete="off">
+    </details>
+  </div>
+</main>
+
+<script type="module">
+import { Chessground } from 'https://cdn.jsdelivr.net/npm/chessground@9.2.1/+esm';
+import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm';
+
+const $ = id => document.getElementById(id);
+const store = {
+  get(k){ try { return localStorage.getItem(k) } catch { return null } },
+  set(k,v){ try { localStorage.setItem(k,v) } catch {} }
+};
+
+let chess = new Chess();
+let me = 'white';
+let plies = [];          // {san, pct}
+let busy = false;
+let gameId = 0;
+const cache = new Map();
+
+$('tok').value = store.get('lichessToken') || '';
+if (!$('tok').value) $('tokBox').open = true;
+$('tok').addEventListener('input', e => { store.set('lichessToken', e.target.value.trim()); });
+
+const cg = Chessground($('cg'), {
+  orientation: 'white',
+  coordinates: true,
+  animation: { duration: 200 },
+  highlight: { lastMove: true, check: true },
+  movable: { free: false, showDests: true, events: { after: onUserMove } },
+  premovable: { enabled: false },
+});
+
+function dests() {
+  const m = new Map();
+  for (const mv of chess.moves({ verbose: true })) {
+    if (!m.has(mv.from)) m.set(mv.from, []);
+    m.get(mv.from).push(mv.to);
+  }
+  return m;
+}
+
+function sync(last) {
+  const turn = chess.turn() === 'w' ? 'white' : 'black';
+  const mine = turn === me && !busy && !chess.isGameOver();
+  cg.set({
+    fen: chess.fen(),
+    turnColor: turn,
+    lastMove: last,
+    check: chess.inCheck() ? turn : false,
+    movable: { color: mine ? me : undefined, dests: mine ? dests() : new Map() },
+  });
+}
+
+function status(t, warn) { $('status').textContent = t; $('status').className = warn ? 'warn' : ''; }
+
+function render() {
+  const rows = [];
+  for (let i = 0; i < plies.length; i += 2) {
+    const cell = p => p ? `<span class="san">${esc(p.san)}</span><span class="pct${p.pct !== null && p.pct < 5 ? ' low' : ''}">${p.pct === null ? '—' : fmt(p.pct)}</span>` : '';
+    rows.push(`<tr><td class="n">${i / 2 + 1}.</td><td>${cell(plies[i])}</td><td>${cell(plies[i + 1])}</td></tr>`);
+  }
+  $('list').innerHTML = rows.join('');
+  const box = $('list').closest('.moves');
+  box.scrollTop = box.scrollHeight;
+}
+const fmt = p => (p >= 10 ? p.toFixed(0) : p.toFixed(1)) + '%';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+async function explore(fen) {
+  const key = [fen, $('speed').value, $('rating').value].join('|');
+  if (cache.has(key)) return cache.get(key);
+  const tok = $('tok').value.trim();
+  if (!tok) throw new Error('token');
+  const url = 'https://explorer.lichess.ovh/lichess?variant=standard&moves=30&topGames=0&recentGames=0'
+    + '&speeds=' + $('speed').value + '&ratings=' + $('rating').value + '&fen=' + encodeURIComponent(fen);
+  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + tok } });
+  if (r.status === 401) throw new Error('token');
+  if (r.status === 429) throw new Error('limite');
+  if (!r.ok) throw new Error('http ' + r.status);
+  const d = await r.json();
+  const moves = d.moves.map(m => ({ san: m.san, n: m.white + m.draws + m.black }));
+  const total = moves.reduce((a, m) => a + m.n, 0);
+  const res = { moves, total };
+  cache.set(key, res);
+  return res;
+}
+
+function pctOf(data, san) {
+  if (!data || !data.total) return null;
+  const m = data.moves.find(x => x.san === san);
+  return m ? (m.n / data.total) * 100 : 0;
+}
+
+function explain(e) {
+  if (e.message === 'token') { $('tokBox').open = true; status('Falta un token de Lichess válido (abajo).', true); }
+  else if (e.message === 'limite') status('Lichess pide esperar un momento (límite de peticiones). Prueba en unos segundos.', true);
+  else status('No se pudo consultar Lichess: ' + e.message, true);
+}
+
+async function onUserMove(from, to) {
+  const id = gameId;
+  const fenBefore = chess.fen();
+  const mv = chess.move({ from, to, promotion: 'q' });
+  if (!mv) { sync(); return; }
+  plies.push({ san: mv.san, pct: null });
+  busy = true; sync([from, to]); render();
+  try {
+    const before = await explore(fenBefore);
+    if (id !== gameId) return;
+    plies[plies.length - 1].pct = pctOf(before, mv.san);
+    render();
+  } catch (e) { busy = false; sync([from, to]); explain(e); return; }
+  await opponentMove(id);
+}
+
+async function opponentMove(id) {
+  if (chess.isGameOver()) { busy = false; sync(); status('Partida terminada.'); return; }
+  busy = true; sync(); status('El rival piensa…');
+  let data;
+  try { data = await explore(chess.fen()); }
+  catch (e) { if (id === gameId) { busy = false; sync(); explain(e); } return; }
+  if (id !== gameId) return;
+  if (!data.total) {
+    busy = false; sync();
+    status('Fin del libro: nadie de ese nivel ha llegado a esta posición en ' + $('speed').selectedOptions[0].text.toLowerCase() + '.', true);
+    return;
+  }
+  let r = Math.random() * data.total, pick = data.moves[0];
+  for (const m of data.moves) { if ((r -= m.n) < 0) { pick = m; break; } }
+  await new Promise(res => setTimeout(res, 350));
+  if (id !== gameId) return;
+  const mv = chess.move(pick.san);
+  plies.push({ san: mv.san, pct: (pick.n / data.total) * 100 });
+  busy = false; sync([mv.from, mv.to]); render();
+  status(`Tu turno. El rival jugó ${mv.san} (${fmt((pick.n / data.total) * 100)} de las partidas, ${data.total.toLocaleString('es')} en esta posición).`);
+}
+
+function newGame() {
+  gameId++;
+  chess = new Chess(); plies = []; busy = false;
+  cg.set({ orientation: me, lastMove: undefined });
+  sync(); render();
+  if (me === 'black') opponentMove(gameId);
+  else status('Tu turno. Haz tu primera jugada.');
+}
+
+function undo() {
+  if (busy) return;
+  gameId++;
+  // vuelve hasta que te toque a ti, quitando al menos una jugada tuya
+  do { if (!chess.undo()) break; plies.pop(); } while (chess.turn() !== me[0] || plies.length % 2 !== (me === 'white' ? 0 : 1));
+  sync(); render();
+  status(plies.length || me === 'white' ? 'Tu turno.' : '');
+  if (me === 'black' && !plies.length) opponentMove(gameId);
+}
+
+function pick(color) {
+  me = color;
+  $('bW').classList.toggle('on', color === 'white');
+  $('bB').classList.toggle('on', color === 'black');
+  newGame();
+}
+
+$('bW').addEventListener('click', () => pick('white'));
+$('bB').addEventListener('click', () => pick('black'));
+$('new').addEventListener('click', newGame);
+$('undo').addEventListener('click', undo);
+$('speed').addEventListener('change', () => store.set('speed', $('speed').value));
+$('rating').addEventListener('change', () => store.set('rating', $('rating').value));
+if (store.get('speed')) $('speed').value = store.get('speed');
+if (store.get('rating')) $('rating').value = store.get('rating');
+
+newGame();
+</script>
+</body>
+</html>
